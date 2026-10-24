@@ -1,4 +1,4 @@
---[[ rdt_vars.lua (0.5.13) Vars tab (Inspect): find which variables store
+--[[ rdt_vars.lua (0.5.14) Vars tab (Inspect): find which variables store
   something by changing it by hand in game and watching what changes.
   Read only: no var is ever set and no command is sent.
   APIs used (all documented, all read only):
@@ -134,7 +134,7 @@ RDT_MODS["rdt_vars"] = function(ctx)
         S.pass = S.pass + 1
         local p = S.pend
         if p == nil then return end
-        S.pend = nil
+        S.pend = nil; S.export = nil
         if p.kind == "A" then S.A = snap(); S.B = nil; S.diff = {}; S.note = "Snapshot A taken (" .. #S.keys .. " vars). Change something, then press Snapshot B."
         elseif p.kind == "B" then S.B = snap(); computeDiff(); S.note = "Snapshot B taken: " .. #S.diff .. " vars differ from A."
         elseif p.kind == "mark" then
@@ -272,6 +272,7 @@ RDT_MODS["rdt_vars"] = function(ctx)
         return true
     end
     local function show(m) return function() return S.mode == m end end
+    local exportNow -- assigned below, after tyName/idOf/line
     local function showAny(a, b) return function() return S.mode == a or S.mode == b end end
     function spec.build(ui)
         ui.dd(170, MODES, function() return S.mode end, function(i) S.mode = i; S.sel = nil end, nil, "vars mode",
@@ -354,6 +355,8 @@ RDT_MODS["rdt_vars"] = function(ctx)
             elseif needWatch("snapshot") then S.pend = { kind = "B" }; S.note = "Snapshot B: waiting for the current pass to finish..." end
             ctx.refresh()
         end, show(3), "Save the values again and list every var that differs from A.")
+        ui.btn("Export", 56, function() exportNow(3); ctx.refresh() end, show(3),
+            "Export Snapshot A/B (the differing vars) as JSON: Copy shows it and it is saved to PersistentDB key rdt_vars_export.")
         S.labF = ui.field(90, "Label (+100 air)", "vars label", show(4), "Optional note for the next Mark, e.g. +100 air.")
         ui.btn("Mark", 44, function()
             if needWatch("mark") then
@@ -363,7 +366,9 @@ RDT_MODS["rdt_vars"] = function(ctx)
             end
             ctx.refresh()
         end, show(4), "Press once before acting, then after each action and each undo. Keeps vars that changed on every step.")
-        ui.btn("Reset marks", 76, function() S.marks, S.cands = {}, {}; S.note = "Marks cleared."; ctx.refresh() end, show(4), "Start the step isolation over.")
+        ui.btn("Reset marks", 76, function() S.marks, S.cands = {}, {}; S.export = nil; S.note = "Marks cleared."; ctx.refresh() end, show(4), "Start the step isolation over.")
+        ui.btn("Export", 56, function() exportNow(4); ctx.refresh() end, show(4),
+            "Export the marks and candidate vars as JSON: Copy shows it and it is saved to PersistentDB key rdt_vars_export.")
         ui.dd(130, { "Must revert: on", "Must revert: off" }, function() return S.revert and 1 or 2 end, function(i) S.revert = i == 1; computeCands() end, show(4), "vars revert",
             "On: a candidate must also go back to its earlier value when you undo (add, remove, add...). Off: it only has to change on every step.")
         S.expF = ui.field(80, "Expected +/-", "vars expect", showAny(3, 4), "Expected change, e.g. 100 for 100 runes. Rows whose delta matches (or matches shifted left, as in packed values) are flagged.")
@@ -381,6 +386,42 @@ RDT_MODS["rdt_vars"] = function(ctx)
             H.lbl(str(e.old)), H.val(str(e.new)), H.lbl(dstr(d)), tip = "Source: " .. tostring(e.src) }
     end
     local function line(k, extra) return tyName(k) .. " " .. idOf(k) .. (nameOf(k) ~= "" and (" " .. nameOf(k)) or "") .. (extra or "") end
+    -- JSON export (vendor_json via H.toJSON); runs only when Export is pressed
+    exportNow = function(mode)
+        local out = { plugin = "RS Dev Tools " .. tostring(H.VERSION), tick = now(), expect = S.expect, vars = {} }
+        if mode == 3 then
+            for i, k in ipairs(S.diff) do
+                if i > 500 then out.truncated = true break end
+                out.vars[i] = { type = tyName(k), id = tonumber(idOf(k)), name = nameOf(k), a = S.A and S.A[k], b = S.B and S.B[k] }
+            end
+        else
+            out.marks = {}
+            for i, m in ipairs(S.marks) do out.marks[i] = m.label or "" end
+            for i, k in ipairs(S.cands) do
+                if i > 500 then out.truncated = true break end
+                local vs = {}
+                for j = 1, #S.marks do vs[j] = S.marks[j].v[k] end
+                out.vars[i] = { type = tyName(k), id = tonumber(idOf(k)), name = nameOf(k), values = vs }
+            end
+        end
+        local s, err = H.toJSON(out)
+        if s then
+            S.export, S.exportMode = s, mode
+            pcall(function() PersistentDB:SetStructuredData("rdt_vars_export", { json = s }) end)
+            S.note = "Exported " .. #out.vars .. " vars as JSON (" .. #s .. " chars): Copy shows it; saved to PersistentDB key rdt_vars_export."
+        else
+            S.note = "Export failed: " .. tostring(err)
+        end
+    end
+    -- readable one-line dump of the selected var's fields (vendor_inspect via H.dumpLine)
+    local function selDump(k)
+        local o = k and S.obj[k]
+        if o == nil then return nil end
+        local f = {}
+        for _, n in ipairs({ "value", "valueType", "configName", "typeName", "isVarBit", "varBitMask" }) do pcall(function() f[n] = o[n] end) end
+        pcall(function() if o.isVarBit and o.baseVar then f.baseVar = o.baseVar.id end end)
+        return line(k) .. " " .. H.dumpLine(f, 2)
+    end
     local function status()
         local s = (S.watch and ("Watching " .. ctx.commas(#S.keys) .. " vars, pass " .. S.pass .. (S.pass == 0 and " (baseline)" or "")) or ("Stopped, " .. ctx.commas(#S.keys) .. " vars in the list"))
         return s .. ", noisy " .. spec.noisyCount() .. (S.ignore and " (hidden)" or " (shown)") .. (S.learnUntil and ", learning noise" or "")
@@ -401,6 +442,8 @@ RDT_MODS["rdt_vars"] = function(ctx)
             local c = {}
             for _, r in ipairs(rows) do c[#c + 1] = line(r.key, " = " .. str((readKey(r.key)))) end
             copy = #c > 0 and table.concat(c, " | ") or S.readRes
+            local sd = selDump(S.sel)
+            if sd then copy = sd .. ((copy and copy ~= "") and (" | " .. copy) or "") end
             onRow = function(i) S.sel = rows[i] and rows[i].key end
         elseif S.mode == 2 then
             cols = { { title = "Tick", w = 54, align = "right" }, { title = "Type", w = 62 }, { title = "ID", w = 52, align = "right" }, { title = "Name / slot", flex = 2, min = 80 },
@@ -471,7 +514,7 @@ RDT_MODS["rdt_vars"] = function(ctx)
                 for _, l in ipairs(L) do out[#out + 1] = l end
                 if S.sel and S.mode ~= 5 then out[#out + 1] = H.lbl("Selected: ") .. H.val(line(S.sel)) .. H.lbl("  (Pin adds it to Read + pinned)") end
                 out[#out + 1] = H.lbl(S.note or "Read only: nothing is ever set. Add a range or All named, then Start watch.")
-                return { lines = out, copy = copy }
+                return { lines = out, copy = (S.export and S.exportMode == S.mode) and S.export or copy }
             end }
     end
     return spec
