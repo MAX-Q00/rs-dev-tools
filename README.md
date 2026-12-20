@@ -22,3 +22,7 @@ Open the console (Alt and backtick), then `prf` and `pon rs-dev-tools`. After ed
 - Commands tab: runs documented console commands with ExecuteConsoleCommand when you click Run. No permission is needed (the documented permissions are httpAccess, chatAccess and trackingAccess only), so plugin.json still requests none and no ppe command is needed. Works only in the developer environment.
 - Help/FAQ answers open in their own window (faq_dialog.lua).
 - Tooltips come from tips_data.lua through helpers.setTip in ui_helpers.lua (shared with the ellipsis hover box).
+
+## Copyright
+
+© 2026 QuSpace Studios LLC. All rights reserved. See [LICENSE](LICENSE).
